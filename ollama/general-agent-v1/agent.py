@@ -38,7 +38,6 @@ def ollama_chat(
     top_k: Optional[int] = None,
     repeat_penalty: Optional[float] = None,
     seed: Optional[int] = None,
-    stream: bool = False,
     timeout_s: int = 600,
 ) -> str:
     """Calls Ollama's /api/chat endpoint and returns assistant content."""
@@ -57,7 +56,7 @@ def ollama_chat(
         options["repeat_penalty"] = float(repeat_penalty)
     if seed is not None:
         options["seed"] = int(seed)
-    
+
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -73,36 +72,33 @@ def ollama_chat(
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    
+
     full_content = []
-    
+
     try:
         with urlopen(req, timeout=timeout_s) as resp:
-            # Iterate over the stream
             for line in resp:
                 if not line:
                     continue
-                    
+
                 decoded_line = line.decode("utf-8", errors="replace")
                 try:
                     obj = json.loads(decoded_line)
                     chunk = obj.get("message", {}).get("content", "")
                     if chunk:
-                        # Print to stderr for immediate feedback without buffering issues
                         sys.stderr.write(chunk)
                         sys.stderr.flush()
                         full_content.append(chunk)
-                    
+
                     if obj.get("done"):
                         break
-                        
+
                 except json.JSONDecodeError:
                     continue
-                    
-        # Print newline after stream finishes
+
         sys.stderr.write("\n")
         sys.stderr.flush()
-        
+
     except HTTPError as e:
         raise RuntimeError(
             f"Ollama HTTPError {e.code}: {e.read().decode('utf-8', errors='replace')}"
@@ -275,33 +271,27 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
     lines = text.split('\n')
     stack: List[Dict[str, Any]] = [result]
     indent_stack: List[int] = [0]
-    
+
     for line in lines:
-        # Remove comments
         if '#' in line:
             line = line[:line.index('#')]
         line = line.rstrip()
         if not line:
             continue
-        
-        # Calculate indent
+
         indent = len(line) - len(line.lstrip())
         line = line.strip()
-        
-        # Pop stack until we're at the right level
+
         while len(indent_stack) > 1 and indent <= indent_stack[-1]:
             stack.pop()
             indent_stack.pop()
-        
-        # Parse key: value
+
         if ':' in line:
             key, value = line.split(':', 1)
             key = key.strip().strip('"\'')
             value = value.strip().strip('"\'')
-            
-            # Try to parse value
+
             if value == '':
-                # Nested object
                 new_dict: Dict[str, Any] = {}
                 stack[-1][key] = new_dict
                 stack.append(new_dict)
@@ -313,11 +303,9 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
             elif value.lower() == 'null' or value.lower() == 'none':
                 stack[-1][key] = None
             elif value.startswith('[') and value.endswith(']'):
-                # Simple list parsing
                 items = [x.strip().strip('"\'') for x in value[1:-1].split(',')]
                 stack[-1][key] = items
             else:
-                # Try number, otherwise string
                 try:
                     if '.' in value:
                         stack[-1][key] = float(value)
@@ -325,7 +313,7 @@ def _parse_simple_yaml(text: str) -> Dict[str, Any]:
                         stack[-1][key] = int(value)
                 except ValueError:
                     stack[-1][key] = value
-    
+
     return result
 
 
@@ -353,7 +341,6 @@ def run_workflow(
 ) -> None:
     tools = RepoTools(repo_root)
 
-    # Planner
     planner_msgs = [
         {"role": "system", "content": PLANNER_SYS},
         {"role": "user", "content": f"Task: {task}\nRepo root: {repo_root}"},
@@ -370,7 +357,6 @@ def run_workflow(
             "repeat_penalty": planner_opts.repeat_penalty,
             "seed": planner_opts.seed,
         }
-    # Use config temperature if provided, otherwise error
     if "temperature" not in planner_kwargs or planner_kwargs["temperature"] is None:
         raise ValueError("Missing 'temperature' in planner_options in config file.")
     plan_obj = extract_json_object(ollama_chat(models.planner, planner_msgs, host=host, **{k: v for k, v in planner_kwargs.items() if v is not None}))
@@ -402,11 +388,9 @@ def run_workflow(
                 "repeat_penalty": executor_opts.repeat_penalty,
                 "seed": executor_opts.seed,
             }
-        # Use config temperature if provided, otherwise error
         if "temperature" not in executor_kwargs or executor_kwargs["temperature"] is None:
              raise ValueError("Missing 'temperature' in executor_options in config file.")
         raw = ollama_chat(models.executor, executor_history, host=host, **{k: v for k, v in executor_kwargs.items() if v is not None})
-        # Log executor raw response for debugging (truncated to avoid noise)
         if raw:
             preview = raw[:2000]
             if len(raw) > 2000:
@@ -434,7 +418,6 @@ def run_workflow(
             summary = obj.get("summary", "(no summary)")
             print(summary)
 
-            # Helper review
             helper_history.append({"role": "user", "content": f"Task: {task}\nExecutor summary:\n{summary}\nFiles changed: {files_changed}"})
             print(f"  > [Helper] Reviewing...")
             helper_kwargs = {}
@@ -448,7 +431,6 @@ def run_workflow(
                     "repeat_penalty": helper_opts.repeat_penalty,
                     "seed": helper_opts.seed,
                 }
-            # Use config temperature if provided, otherwise error
             if "temperature" not in helper_kwargs or helper_kwargs["temperature"] is None:
                 raise ValueError("Missing 'temperature' in helper_options in config file.")
             hraw = ollama_chat(models.helper, helper_history, host=host, **{k: v for k, v in helper_kwargs.items() if v is not None})
@@ -467,7 +449,6 @@ def run_workflow(
                 print("\n✅ Done.")
                 return
 
-            # Ask planner for updated instruction
             planner_msgs.append({"role": "assistant", "content": json.dumps(plan_obj)})
             planner_msgs.append({"role": "user", "content": f"Helper verdict needs_fix. Issues: {hobj.get('issues')}. Update next instruction."})
             plan_obj2 = extract_json_object(ollama_chat(models.planner, planner_msgs, host=host, **{k: v for k, v in planner_kwargs.items() if v is not None}))
@@ -494,42 +475,36 @@ def main(argv: List[str]) -> int:
     repo_root = Path.cwd()
     task = " ".join(argv[1:]).strip()
 
-    # Load config if exists (try .py, .yaml, .json in that order)
     config = {}
     config_paths = [
         repo_root / "config.py",
         repo_root / "config.yaml",
         repo_root / "config.json",
     ]
-    
+
     config_loaded = False
     for config_path in config_paths:
         if not config_path.exists():
             continue
-        
+
         try:
             if config_path.suffix == ".py":
-                # Load Python config file
                 spec = importlib.util.spec_from_file_location("config", config_path)
                 if spec and spec.loader:
                     config_module = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(config_module)
-                    # Extract config dict from module
                     config = {
                         k: v for k, v in vars(config_module).items()
                         if not k.startswith("_") and not callable(v)
                     }
                 config_loaded = True
                 break
-            elif config_path.suffix == ".yaml" or config_path.suffix == ".yml":
-                # Simple YAML parser (basic support, no external deps)
-                # This is a minimal parser that handles basic YAML structures
+            elif config_path.suffix == ".yaml":
                 config_text = config_path.read_text()
                 config = _parse_simple_yaml(config_text)
                 config_loaded = True
                 break
             else:
-                # JSON
                 config = json.loads(config_path.read_text())
                 config_loaded = True
                 break
@@ -547,7 +522,7 @@ def main(argv: List[str]) -> int:
         executor=config.get("executor_model"),
         helper=config.get("helper_model"),
     )
-    
+
     if not models.planner or not models.executor or not models.helper:
         print("Error: Missing model definitions in config file.")
         print("Ensure 'planner_model', 'executor_model', and 'helper_model' are set.")
@@ -557,8 +532,7 @@ def main(argv: List[str]) -> int:
     if not host:
          print("Error: Missing 'ollama_host' in config file.")
          return 1
-    
-    # Load model options from config
+
     def load_options(role: str) -> Optional[ModelOptions]:
         opts_dict = config.get(f"{role}_options", {})
         if not opts_dict:
@@ -572,7 +546,7 @@ def main(argv: List[str]) -> int:
             repeat_penalty=opts_dict.get("repeat_penalty"),
             seed=opts_dict.get("seed"),
         )
-    
+
     planner_opts = load_options("planner")
     executor_opts = load_options("executor")
     helper_opts = load_options("helper")
